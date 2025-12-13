@@ -42,7 +42,8 @@ pnpm run release-blocksuite -- \
   --repository <owner/repo> \
   --publish-npm \
   --npm-tag latest \
-  --npm-registry https://registry.npmjs.org/
+  --npm-registry https://registry.npmjs.org/ \
+  --not-dry-run
 ```
 
 Key options:
@@ -52,10 +53,13 @@ Key options:
 - `--publish-npm`: Publish the generated `.tgz` files to npm or a test registry (requires `NPM_TOKEN`)
 - `--npm-tag`: npm dist-tag to use (defaults to `latest`)
 - `--npm-registry`: Registry URL for publishing (defaults to `https://registry.npmjs.org/`; point this to your test server when dry-running publishes)
+- `--not-dry-run`: Disable npm publish dry-run mode (the default is a dry-run for safety)
 
 ## GitHub Actions
 
 The `Release BlockSuite packages` workflow can be triggered manually. It builds the requested BlockSuite version, uploads the tarballs to a GitHub release (creating one if needed), and optionally publishes them to npm. Inputs such as `publish-npm` and `npm-tag` control publishing behavior.
+
+Publishing runs with `npm publish --dry-run` by default. Provide the `--not-dry-run` flag (or set the `not-dry-run` workflow input) when you intend to publish to a real registry.
 
 ## References
 

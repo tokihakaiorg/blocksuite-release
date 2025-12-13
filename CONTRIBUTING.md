@@ -30,7 +30,8 @@ Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please ke
      --repository <owner/repo> \
      --publish-npm \
      --npm-tag beta \
-     --npm-registry https://registry.npmjs.org/
+     --npm-registry https://registry.npmjs.org/ \
+     --not-dry-run
    ```
 
 ## Script overview
@@ -51,4 +52,5 @@ Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please ke
 ## GitHub Actions notes
 
 - The `Release BlockSuite packages` workflow is `workflow_dispatch` only and requires the `version` input. Enable `publish-npm` to push to npm.
+- Publishing runs in npm `--dry-run` mode by default; add `--not-dry-run` (or set the `not-dry-run` workflow input) when you intend to publish for real.
 - When publishing from Actions, configure `NPM_TOKEN` as a repository secret. `GITHUB_TOKEN` is provided automatically by Actions.

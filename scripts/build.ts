@@ -35,6 +35,7 @@ interface ReleaseOptions {
   npmTag: string;
   npmToken?: string;
   npmRegistry: string;
+  notDryRun: boolean;
 }
 
 interface WorkspaceInfo {
@@ -459,7 +460,8 @@ async function publishToNpm(
   files: string[],
   npmTag: string,
   npmRegistry: string,
-  npmToken?: string,
+  npmToken: string | undefined,
+  isDryRun: boolean,
 ) {
   const token = npmToken ?? process.env["NPM_TOKEN"];
   if (!token) {
@@ -483,10 +485,26 @@ async function publishToNpm(
         `Publishing ${file} to npm registry ${npmRegistry} with tag ${npmTag}...`,
         colors.blue,
       );
+      const publishArgs = [
+        "publish",
+        "--access",
+        "public",
+        "--tag",
+        npmTag,
+        "--registry",
+        npmRegistry,
+        file,
+      ];
+
+      if (isDryRun) {
+        publishArgs.splice(1, 0, "--dry-run");
+        log("Running npm publish in dry-run mode.", colors.yellow);
+      }
+
       await $({
         cwd: repoRoot,
         env: { ...process.env, npm_config_userconfig: npmrcPath },
-      })`npm publish --access public --tag ${npmTag} --registry ${npmRegistry} ${file}`;
+      })`npm ${publishArgs}`;
     }
   } finally {
     await remove(npmrcPath);
@@ -599,6 +617,11 @@ async function main() {
       "npm registry URL used for publishing (e.g., https://registry.npmjs.org/)",
       "https://registry.npmjs.org/",
     )
+    .option(
+      "--not-dry-run",
+      "Disable npm publish dry-run mode (default: dry-run)",
+      false,
+    )
     .action(async (options) => {
       const releaseOptions = options as ReleaseOptions;
       const tag = releaseOptions.tag ?? releaseOptions.version;
@@ -654,11 +677,13 @@ async function main() {
       await uploadReleaseAssets(octokit, owner, repo, release.id, files);
 
       if (releaseOptions.publishNpm) {
+        const isDryRun = !releaseOptions.notDryRun;
         await publishToNpm(
           files,
           releaseOptions.npmTag,
           releaseOptions.npmRegistry,
           releaseOptions.npmToken,
+          isDryRun,
         );
       }
     });

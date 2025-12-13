@@ -25,6 +25,11 @@ on:
         required: false
         default: false
         type: boolean
+      not-dry-run:
+        description: "Disable npm publish dry-run mode"
+        required: false
+        default: false
+        type: boolean
       npm-tag:
         description: "npm dist-tag to use when publishing"
         required: false
@@ -84,6 +89,9 @@ jobs:
 
           if [ "${{ inputs.publish-npm }}" = "true" ]; then
             ARGS+=("--publish-npm" "--npm-tag" "${{ inputs.npm-tag }}" "--npm-registry" "${{ inputs.npm-registry }}")
+            if [ "${{ inputs['not-dry-run'] }}" = "true" ]; then
+              ARGS+=("--not-dry-run")
+            fi
           fi
 
           pnpm run release-blocksuite -- "${ARGS[@]}"
