@@ -1,0 +1,98 @@
+name: Release BlockSuite packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "BlockSuite version to build (e.g., v0.25.5)"
+        required: true
+        type: string
+      affine-ref:
+        description: "Override AFFiNE git ref (defaults to the tag named <version>)"
+        required: false
+        type: string
+      pack-dir:
+        description: "Custom directory for generated .tgz files"
+        required: false
+        type: string
+      clean:
+        description: "Clean pack directory before packing"
+        required: false
+        default: true
+        type: boolean
+      publish-npm:
+        description: "Publish the packed files to npm"
+        required: false
+        default: false
+        type: boolean
+      not-dry-run:
+        description: "Disable npm publish dry-run mode"
+        required: false
+        default: false
+        type: boolean
+      npm-tag:
+        description: "npm dist-tag to use when publishing"
+        required: false
+        default: latest
+        type: string
+      npm-registry:
+        description: "npm registry URL (use a test registry to dry-run publishes)"
+        required: false
+        default: https://registry.npmjs.org/
+        type: string
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.13.1
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, upload, and optionally publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          ARGS=(
+            --version "${{ inputs.version }}"
+            --repository "${{ github.repository }}"
+          )
+
+          if [ -n "${{ inputs.affine-ref }}" ]; then
+            ARGS+=("--ref" "${{ inputs.affine-ref }}")
+          fi
+
+          if [ -n "${{ inputs.pack-dir }}" ]; then
+            ARGS+=("--pack-dir" "${{ inputs.pack-dir }}")
+          fi
+
+          if [ "${{ inputs.clean }}" = "true" ]; then
+            ARGS+=("--clean")
+          fi
+
+          if [ "${{ inputs.publish-npm }}" = "true" ]; then
+            ARGS+=("--publish-npm" "--npm-tag" "${{ inputs.npm-tag }}" "--npm-registry" "${{ inputs.npm-registry }}")
+            if [ "${{ inputs['not-dry-run'] }}" = "true" ]; then
+              ARGS+=("--not-dry-run")
+            fi
+          fi
+
+          pnpm run release-blocksuite -- "${ARGS[@]}"
+        shell: bash
