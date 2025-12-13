@@ -1,0 +1,54 @@
+# @tokihakai BlockSuite packages
+
+This repository rebuilds the `@blocksuite/*` packages from the AFFiNE monorepo and republishes them under the `@tokihakai/blocksuite-*` scope. These packages are **unofficial** community builds and are not affiliated with the AFFiNE/BlockSuite maintainers.
+
+## What you can do here
+- Clone the AFFiNE repository and build the BlockSuite workspaces
+- Package the results as `@tokihakai/blocksuite-<package>` tarballs
+- Automate GitHub release uploads and optional npm publishing via GitHub Actions
+
+## Install published packages
+Install any published package like a normal dependency:
+
+```bash
+npm install @tokihakai/blocksuite-editor
+# or
+pnpm add @tokihakai/blocksuite-editor
+```
+
+## Quick start (local build)
+1. Install dependencies.
+   ```bash
+   pnpm install
+   ```
+2. Build BlockSuite from a specific AFFiNE ref and generate `.tgz` files under `dist/blocksuite`.
+   ```bash
+   pnpm run build-blocksuite -- --ref main --clean
+   ```
+3. When running in GitHub Actions, add `--upload` to attach the tarballs as an artifact.
+
+After a build, you can consume the tarballs with `pnpm.overrides` using `dist/blocksuite-package-overrides.json`.
+
+## Release
+Build a tagged BlockSuite version, attach the tarballs to a GitHub release, and optionally publish them to npm:
+
+```bash
+pnpm run release-blocksuite -- \
+  --version v0.25.5 \
+  --repository <owner/repo> \
+  --publish-npm \
+  --npm-tag latest
+```
+
+Key options:
+- `--version`: BlockSuite tag/version to package (e.g., `v0.25.5`)
+- `--repository`: GitHub repository that will host the release (defaults to `GITHUB_REPOSITORY`)
+- `--publish-npm`: Publish the generated `.tgz` files to npm (requires `NPM_TOKEN`)
+- `--npm-tag`: npm dist-tag to use (defaults to `latest`)
+
+## GitHub Actions
+The `Release BlockSuite packages` workflow can be triggered manually. It builds the requested BlockSuite version, uploads the tarballs to a GitHub release (creating one if needed), and optionally publishes them to npm. Inputs such as `publish-npm` and `npm-tag` control publishing behavior.
+
+## References
+- Build steps used as a reference: <https://github.com/ryusuke410/tryout-build-blocksuite>
+- Upstream BlockSuite/AFFiNE repository: <https://github.com/toeverything/AFFiNE>
