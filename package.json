@@ -12,7 +12,7 @@
     "test": "vitest run --passWithNoTests",
     "check": "(pnpm install --frozen-lockfile || pnpm install) && pnpm run format && pnpm run typecheck && pnpm run test",
     "test-publish": "vite-node scripts/test-publish.ts",
-    "build-example": "pnpm --dir example install --ignore-workspace && pnpm --dir example run build"
+    "build-example": "vite-node scripts/build-example.ts"
   },
   "engines": {
     "node": ">=18"

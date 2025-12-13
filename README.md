@@ -24,9 +24,9 @@ pnpm add @tokihakai/blocksuite-editor
    ```bash
    pnpm install
    ```
-2. Build BlockSuite from a specific AFFiNE ref and generate `.tgz` files under `dist/blocksuite`.
+2. Build BlockSuite from a specific AFFiNE ref (defaulting to `v0.25.5`) and generate `.tgz` files under `dist/blocksuite`.
    ```bash
-   pnpm run build-blocksuite -- --ref main --clean
+   pnpm run build-blocksuite -- --ref v0.25.5 --clean
    ```
 3. When running in GitHub Actions, add `--upload` to attach the tarballs as an artifact.
 
@@ -34,11 +34,11 @@ After a build, you can consume the tarballs with `pnpm.overrides` using `dist/bl
 
 ### Test publishes locally with Verdaccio
 
-You can spin up a local Verdaccio registry on port `32841`, publish the freshly built tarballs to it, verify availability, and shut the registry down automatically:
+You can spin up a local Verdaccio registry on port `32841`, publish the freshly built tarballs to it, verify availability, and shut the registry down automatically. The default ref is pinned to BlockSuite `v0.25.5`:
 
 ```bash
 pnpm run test-publish -- \
-  --ref main \
+  --ref v0.25.5 \
   --pack-dir dist/blocksuite \
   --npm-tag test
 ```
@@ -53,13 +53,11 @@ The command will:
 
 ### Run the example Vite app against Verdaccio
 
-After a `test-publish` run, the tarballs are available from `http://127.0.0.1:32841`. The `example/` folder contains a standalone Vite app that installs `@tokihakai/blocksuite-editor` from that registry and mounts the editor on the page. Install and build it with:
+`pnpm run build-example` orchestrates the full flow for BlockSuite `v0.25.5`: it starts Verdaccio on port `32841`, builds and publishes the tarballs to the local registry, then installs and builds the Vite example against that registry.
 
 ```bash
 pnpm run build-example
 ```
-
-This script ignores any workspaces and operates entirely inside `example/`. Make sure the Verdaccio server from `test-publish` is still running (or restart it) so dependency installation can resolve.
 
 ## Release
 

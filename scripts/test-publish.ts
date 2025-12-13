@@ -6,11 +6,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { $ } from "zx";
 
 $.verbose = true;
 
-interface PublishTestOptions {
+export interface PublishTestOptions {
   affineDir: string;
   ref: string;
   packDir: string;
@@ -29,10 +30,11 @@ const colors = {
   red: "\x1b[31m",
 };
 
-const repoRoot = resolve(import.meta.dirname, "..");
-const defaultAffineDir = resolve(repoRoot, "vendor/AFFiNE");
-const defaultPackDir = "dist/blocksuite";
-const defaultPort = 32841;
+export const repoRoot = resolve(import.meta.dirname, "..");
+export const defaultAffineDir = resolve(repoRoot, "vendor/AFFiNE");
+export const defaultPackDir = "dist/blocksuite";
+export const defaultPort = 32841;
+export const defaultBlocksuiteRef = "v0.25.5";
 
 function log(message: string, color = colors.reset) {
   console.log(`${color}${message}${colors.reset}`);
@@ -77,7 +79,7 @@ async function ensurePortAvailable(port: number) {
   });
 }
 
-async function startVerdaccio(port: number) {
+export async function startVerdaccio(port: number) {
   await ensurePortAvailable(port);
 
   const verdaccioDir = resolve(repoRoot, ".tmp/verdaccio");
@@ -138,7 +140,7 @@ logs:
   return { registryUrl, npmrcPath: resolve(verdaccioDir, "npmrc"), stop };
 }
 
-async function ensureNpmAuth(registryUrl: string, npmrcPath: string) {
+export async function ensureNpmAuth(registryUrl: string, npmrcPath: string) {
   log("Creating test npm user for Verdaccio...", colors.bright);
 
   const credentials = `blocksuite-tester\nblocksuite-tester\nblocksuite@example.com\n`;
@@ -194,7 +196,7 @@ function parseTarball(filePath: string) {
   return { name, version };
 }
 
-async function publishTarballs(
+export async function publishTarballs(
   files: string[],
   npmTag: string,
   registryUrl: string,
@@ -209,7 +211,7 @@ async function publishTarballs(
   }
 }
 
-async function verifyPublishes(
+export async function verifyPublishes(
   files: string[],
   registryUrl: string,
   npmrcPath: string,
@@ -233,7 +235,7 @@ async function verifyPublishes(
   }
 }
 
-async function buildTarballs(options: PublishTestOptions) {
+export async function buildTarballs(options: PublishTestOptions) {
   log("Building BlockSuite tarballs for test publish...", colors.bright);
   const buildArgs = [
     "run",
@@ -266,7 +268,11 @@ async function main() {
       "Start Verdaccio, publish packed tarballs, verify, and shut down.",
     )
     .option("--affine-dir <path>", "AFFiNE clone directory", defaultAffineDir)
-    .option("--ref <git-ref>", "AFFiNE git reference to build", "main")
+    .option(
+      "--ref <git-ref>",
+      "AFFiNE git reference to build",
+      defaultBlocksuiteRef,
+    )
     .option(
       "--pack-dir <path>",
       "Directory containing packed tarballs",
@@ -314,7 +320,12 @@ async function main() {
   await program.parseAsync(process.argv);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+const invokedDirectly =
+  fileURLToPath(import.meta.url) === (process.argv[1] ?? "");
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
