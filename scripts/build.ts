@@ -50,9 +50,9 @@ const colors = {
   red: "\x1b[31m",
 };
 
-const REPO_ROOT = resolve(import.meta.dirname, "..");
-const DEFAULT_AFFINE_DIR = resolve(REPO_ROOT, "vendor/AFFiNE");
-const TOKIHAKAI_SCOPE = "@tokihakai/blocksuite-";
+const repoRoot = resolve(import.meta.dirname, "..");
+const defaultAffineDir = resolve(repoRoot, "vendor/AFFiNE");
+const tokihakaiScope = "@tokihakai/blocksuite-";
 
 function log(message: string, color = colors.reset) {
   console.log(`${color}${message}${colors.reset}`);
@@ -68,7 +68,7 @@ function section(title: string) {
 function toScopedName(blocksuiteName: string) {
   if (!blocksuiteName.startsWith("@blocksuite/")) return blocksuiteName;
   const suffix = blocksuiteName.split("/")[1];
-  return `${TOKIHAKAI_SCOPE}${suffix}`;
+  return `${tokihakaiScope}${suffix}`;
 }
 
 async function ensureAffineRepo(dir: string, ref: string) {
@@ -255,8 +255,8 @@ async function packBlocksuite(
   clean: boolean,
 ) {
   section(`Packing BlockSuite packages into ${packDir}`);
-  const absolutePackDir = resolve(REPO_ROOT, packDir);
-  const stagingRoot = resolve(REPO_ROOT, "dist/staging");
+  const absolutePackDir = resolve(repoRoot, packDir);
+  const stagingRoot = resolve(repoRoot, "dist/staging");
 
   if (clean) {
     if (await pathExists(absolutePackDir)) {
@@ -420,7 +420,7 @@ async function generateOverrides(affineDir: string, packDir: string) {
   section("Generating pnpm.overrides configuration");
   const workspaces = await getBlocksuiteWorkspaces(affineDir);
   const overrides: Record<string, string> = {};
-  const overridesDir = resolve(REPO_ROOT, "dist");
+  const overridesDir = resolve(repoRoot, "dist");
   await mkdirp(overridesDir);
   const relativePackDir = relative(overridesDir, packDir);
 
@@ -444,14 +444,14 @@ async function publishToNpm(files: string[], npmTag: string, npmToken?: string) 
   if (!token) {
     throw new Error("NPM_TOKEN (or --npm-token) is required to publish to npm.");
   }
-  const npmrcPath = resolve(REPO_ROOT, ".tmp-npmrc");
+  const npmrcPath = resolve(repoRoot, ".tmp-npmrc");
   await writeFile(npmrcPath, `//registry.npmjs.org/:_authToken=${token}\n`);
 
   try {
     for (const file of files) {
       log(`Publishing ${file} to npm with tag ${npmTag}...`, colors.blue);
       await $({
-        cwd: REPO_ROOT,
+        cwd: repoRoot,
         env: { ...process.env, npm_config_userconfig: npmrcPath },
       })`npm publish --access public --tag ${npmTag} ${file}`;
     }
@@ -461,7 +461,7 @@ async function publishToNpm(files: string[], npmTag: string, npmToken?: string) 
 }
 
 async function buildAndMaybeUpload(options: BuildOptions) {
-  const affineDir = resolve(REPO_ROOT, options.affineDir);
+  const affineDir = resolve(repoRoot, options.affineDir);
 
   await ensureAffineRepo(affineDir, options.ref);
   await assertCleanRepo(affineDir);
@@ -497,7 +497,7 @@ async function main() {
     .option(
       "--affine-dir <path>",
       "Destination for the AFFiNE clone",
-      DEFAULT_AFFINE_DIR,
+      defaultAffineDir,
     )
     .option("--ref <git-ref>", "Git reference to check out", "main")
     .option(
@@ -530,7 +530,7 @@ async function main() {
     .option(
       "--affine-dir <path>",
       "Destination for the AFFiNE clone",
-      DEFAULT_AFFINE_DIR,
+      defaultAffineDir,
     )
     .option(
       "--pack-dir <path>",
