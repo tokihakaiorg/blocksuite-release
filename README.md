@@ -32,6 +32,25 @@ pnpm add @tokihakai/blocksuite-editor
 
 After a build, you can consume the tarballs with `pnpm.overrides` using `dist/blocksuite-package-overrides.json`.
 
+### Test publishes locally with Verdaccio
+
+You can spin up a local Verdaccio registry, publish the freshly built tarballs to it, verify availability, and shut the registry down automatically:
+
+```bash
+pnpm run test-publish -- \
+  --ref main \
+  --pack-dir dist/blocksuite \
+  --npm-tag test
+```
+
+The command will:
+
+- Start Verdaccio on port `4873` inside `.tmp/verdaccio`
+- Create a temporary npm user and token scoped to that registry
+- Build and pack the BlockSuite workspaces
+- Publish all tarballs to the local registry and confirm each version is readable via `npm view`
+- Stop Verdaccio and clean up the temporary npm config
+
 ## Release
 
 Build a tagged BlockSuite version, attach the tarballs to a GitHub release, and optionally publish them to npm (including a test registry):

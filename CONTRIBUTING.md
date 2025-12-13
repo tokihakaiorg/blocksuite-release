@@ -33,6 +33,10 @@ Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please ke
      --npm-registry https://registry.npmjs.org/ \
      --not-dry-run
    ```
+5. To exercise the full publish flow without leaving your machine, use the Verdaccio-backed test publish. It spins up a throwaway local registry, publishes the packed tarballs, verifies them via `npm view`, and tears everything down.
+   ```bash
+   pnpm run test-publish -- --ref main --npm-tag test
+   ```
 
 ## Script overview
 
