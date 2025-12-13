@@ -33,9 +33,13 @@ Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please ke
      --npm-registry https://registry.npmjs.org/ \
      --not-dry-run
    ```
-5. To exercise the full publish flow without leaving your machine, use the Verdaccio-backed test publish. It spins up a throwaway local registry, publishes the packed tarballs, verifies them via `npm view`, and tears everything down.
+5. To exercise the full publish flow without leaving your machine, use the Verdaccio-backed test publish. It spins up a throwaway local registry on port `32841`, publishes the packed tarballs, verifies them via `npm view`, and tears everything down. The command fails early if the port is already occupied.
    ```bash
    pnpm run test-publish -- --ref main --npm-tag test
+   ```
+6. After publishing to Verdaccio, you can install and build the `example/` Vite app against the local registry to verify a consumer experience. This script ignores workspaces and runs everything from inside `example/`.
+   ```bash
+   pnpm run build-example
    ```
 
 ## Script overview

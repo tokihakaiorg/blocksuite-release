@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { mkdirp, pathExists, readdir, remove } from "fs-extra";
 import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { resolve } from "node:path";
 import process from "node:process";
 import { $ } from "zx";
@@ -31,7 +32,7 @@ const colors = {
 const repoRoot = resolve(import.meta.dirname, "..");
 const defaultAffineDir = resolve(repoRoot, "vendor/AFFiNE");
 const defaultPackDir = "dist/blocksuite";
-const defaultPort = 4873;
+const defaultPort = 32841;
 
 function log(message: string, color = colors.reset) {
   console.log(`${color}${message}${colors.reset}`);
@@ -55,7 +56,30 @@ async function waitForVerdaccio(url: string, timeoutMs = 30_000) {
   );
 }
 
+async function ensurePortAvailable(port: number) {
+  await new Promise<void>((resolveAvailability, rejectAvailability) => {
+    const tester = createServer();
+    tester.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE") {
+        rejectAvailability(
+          new Error(
+            `Port ${port} is already in use. Stop the process that owns it or choose a different port with --port.`,
+          ),
+        );
+        return;
+      }
+      rejectAvailability(error);
+    });
+    tester.once("listening", () => {
+      tester.close(() => resolveAvailability());
+    });
+    tester.listen(port, "127.0.0.1");
+  });
+}
+
 async function startVerdaccio(port: number) {
+  await ensurePortAvailable(port);
+
   const verdaccioDir = resolve(repoRoot, ".tmp/verdaccio");
   await remove(verdaccioDir);
   await mkdirp(verdaccioDir);
@@ -87,7 +111,7 @@ logs:
 
   const verdaccioProcess = spawn(
     "npx",
-    ["verdaccio", "-c", configPath, "--listen", String(port)],
+    ["verdaccio", "-c", configPath, "--listen", `127.0.0.1:${port}`],
     { cwd: verdaccioDir },
   );
 
