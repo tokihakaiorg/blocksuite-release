@@ -30,6 +30,11 @@ on:
         required: false
         default: latest
         type: string
+      npm-registry:
+        description: "npm registry URL (use a test registry to dry-run publishes)"
+        required: false
+        default: https://registry.npmjs.org/
+        type: string
 
 jobs:
   release:
@@ -78,7 +83,7 @@ jobs:
           fi
 
           if [ "${{ inputs.publish-npm }}" = "true" ]; then
-            ARGS+=("--publish-npm" "--npm-tag" "${{ inputs.npm-tag }}")
+            ARGS+=("--publish-npm" "--npm-tag" "${{ inputs.npm-tag }}" "--npm-registry" "${{ inputs.npm-registry }}")
           fi
 
           pnpm run release-blocksuite -- "${ARGS[@]}"

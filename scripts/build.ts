@@ -34,6 +34,7 @@ interface ReleaseOptions {
   publishNpm: boolean;
   npmTag: string;
   npmToken?: string;
+  npmRegistry: string;
 }
 
 interface WorkspaceInfo {
@@ -112,7 +113,9 @@ async function assertCleanRepo(dir: string) {
   }
 }
 
-async function getBlocksuiteWorkspaces(affineDir: string): Promise<WorkspaceInfo[]> {
+async function getBlocksuiteWorkspaces(
+  affineDir: string,
+): Promise<WorkspaceInfo[]> {
   const workspaceList = await $({ cwd: affineDir })`
     yarn workspaces list --json
   `;
@@ -125,7 +128,10 @@ async function getBlocksuiteWorkspaces(affineDir: string): Promise<WorkspaceInfo
         ws.name?.startsWith("@blocksuite/") &&
         ws.location?.startsWith("blocksuite/"),
     )
-    .map((ws: any) => ({ name: ws.name as string, location: ws.location as string }));
+    .map((ws: any) => ({
+      name: ws.name as string,
+      location: ws.location as string,
+    }));
 }
 
 async function ensureBlocksuiteLocation(affineDir: string) {
@@ -245,7 +251,10 @@ async function rewritePackageJson(
   );
 
   await writeFile(packageJsonPath, JSON.stringify(pkg, null, 2));
-  log(`Rewrote package.json for ${originalName} -> ${scopedName}`, colors.green);
+  log(
+    `Rewrote package.json for ${originalName} -> ${scopedName}`,
+    colors.green,
+  );
   return pkg.version as string;
 }
 
@@ -292,7 +301,11 @@ async function packBlocksuite(
       npm pack --pack-destination ${absolutePackDir}
     `;
 
-    const packedName = packResult.stdout.trim().split("\n").filter(Boolean).pop();
+    const packedName = packResult.stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .pop();
     if (!packedName) {
       throw new Error(`npm pack did not return a filename for ${scopedName}`);
     }
@@ -434,26 +447,46 @@ async function generateOverrides(affineDir: string, packDir: string) {
   log("Add the following to pnpm.overrides:", colors.bright);
   console.log(JSON.stringify(overrides, null, 2));
 
-  const overridesPath = resolve(overridesDir, "blocksuite-package-overrides.json");
+  const overridesPath = resolve(
+    overridesDir,
+    "blocksuite-package-overrides.json",
+  );
   await writeFile(overridesPath, JSON.stringify(overrides, null, 2));
   log(`Saved overrides to ${overridesPath}`, colors.green);
 }
 
-async function publishToNpm(files: string[], npmTag: string, npmToken?: string) {
+async function publishToNpm(
+  files: string[],
+  npmTag: string,
+  npmRegistry: string,
+  npmToken?: string,
+) {
   const token = npmToken ?? process.env["NPM_TOKEN"];
   if (!token) {
-    throw new Error("NPM_TOKEN (or --npm-token) is required to publish to npm.");
+    throw new Error(
+      "NPM_TOKEN (or --npm-token) is required to publish to npm.",
+    );
   }
+  const registryUrl = new URL(npmRegistry);
+  const registryHost = registryUrl.host + registryUrl.pathname;
   const npmrcPath = resolve(repoRoot, ".tmp-npmrc");
-  await writeFile(npmrcPath, `//registry.npmjs.org/:_authToken=${token}\n`);
+
+  await writeFile(
+    npmrcPath,
+    `//${registryHost.replace(/\/$/, "")}/:_authToken=${token}\n` +
+      `registry=${registryUrl.toString().replace(/\/$/, "")}\n`,
+  );
 
   try {
     for (const file of files) {
-      log(`Publishing ${file} to npm with tag ${npmTag}...`, colors.blue);
+      log(
+        `Publishing ${file} to npm registry ${npmRegistry} with tag ${npmTag}...`,
+        colors.blue,
+      );
       await $({
         cwd: repoRoot,
         env: { ...process.env, npm_config_userconfig: npmrcPath },
-      })`npm publish --access public --tag ${npmTag} ${file}`;
+      })`npm publish --access public --tag ${npmTag} --registry ${npmRegistry} ${file}`;
     }
   } finally {
     await remove(npmrcPath);
@@ -551,15 +584,20 @@ async function main() {
       "--tag <tag>",
       "Tag name used for the release (defaults to <version>)",
     )
-    .option("--publish-npm", "Publish the tarballs to npm after building", false)
     .option(
-      "--npm-tag <tag>",
-      "npm dist-tag to use during publish",
-      "latest",
+      "--publish-npm",
+      "Publish the tarballs to npm after building",
+      false,
     )
+    .option("--npm-tag <tag>", "npm dist-tag to use during publish", "latest")
     .option(
       "--npm-token <token>",
       "npm auth token (defaults to NPM_TOKEN environment variable)",
+    )
+    .option(
+      "--npm-registry <url>",
+      "npm registry URL used for publishing (e.g., https://registry.npmjs.org/)",
+      "https://registry.npmjs.org/",
     )
     .action(async (options) => {
       const releaseOptions = options as ReleaseOptions;
@@ -616,7 +654,12 @@ async function main() {
       await uploadReleaseAssets(octokit, owner, repo, release.id, files);
 
       if (releaseOptions.publishNpm) {
-        await publishToNpm(files, releaseOptions.npmTag, releaseOptions.npmToken);
+        await publishToNpm(
+          files,
+          releaseOptions.npmTag,
+          releaseOptions.npmRegistry,
+          releaseOptions.npmToken,
+        );
       }
     });
 

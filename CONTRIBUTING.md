@@ -3,12 +3,14 @@
 Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please keep all documentation and comments in English.
 
 ## Prerequisites
+
 - Node.js 18 or later
 - pnpm 10.x (specified via `packageManager`; `corepack` can install it automatically)
 - Git with network access to clone the AFFiNE repository
-- `NPM_TOKEN` for npm publishes and `GITHUB_TOKEN` for GitHub releases when needed
+- `NPM_TOKEN` for npm publishes (works with both production and test registries) and `GITHUB_TOKEN` for GitHub releases when needed
 
 ## Development workflow
+
 1. Install dependencies.
    ```bash
    pnpm install
@@ -21,16 +23,18 @@ Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please ke
    ```bash
    pnpm run build-blocksuite -- --ref main --clean
    ```
-4. To verify GitHub release creation or npm publishing, run the release command with test tokens and tags.
+4. To verify GitHub release creation or npm publishing, run the release command with test tokens, tags, and a test registry URL when needed.
    ```bash
    pnpm run release-blocksuite -- \
      --version v0.25.5 \
      --repository <owner/repo> \
      --publish-npm \
-     --npm-tag beta
+     --npm-tag beta \
+     --npm-registry https://registry.npmjs.org/
    ```
 
 ## Script overview
+
 - `scripts/build.ts` performs the full workflow:
   - Clone or update AFFiNE, then build `@blocksuite/*` workspaces with Yarn
   - Copy each package into a staging directory, rewrite names and dependencies to `@tokihakai/blocksuite-*`, and run `npm pack`
@@ -39,10 +43,12 @@ Thank you for helping maintain the `@tokihakai/blocksuite-*` packages. Please ke
 - The generated `dist/blocksuite` tarballs and `dist/blocksuite-package-overrides.json` simplify adding the packages to `pnpm.overrides`.
 
 ## Coding guidelines
+
 - Keep the strict TypeScript settings in `tsconfig.json` intact.
 - Minimize dependency changes and write commit messages that explain the reasoning behind the change.
 - Temporary `.npmrc` files for `npm publish` should remain transient; do not commit them.
 
 ## GitHub Actions notes
+
 - The `Release BlockSuite packages` workflow is `workflow_dispatch` only and requires the `version` input. Enable `publish-npm` to push to npm.
 - When publishing from Actions, configure `NPM_TOKEN` as a repository secret. `GITHUB_TOKEN` is provided automatically by Actions.
