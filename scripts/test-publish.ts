@@ -282,8 +282,8 @@ async function main() {
     .option("--clean", "Clean the pack directory before packing", true)
     .option("--port <number>", "Verdaccio port to listen on", `${defaultPort}`)
     .option("--npm-tag <tag>", "npm dist-tag used for the test publish", "test")
-    .action(async (options) => {
-      const parsedOptions = options as PublishTestOptions;
+    .action(async (options: PublishTestOptions) => {
+      const parsedOptions = options;
       const port = Number(parsedOptions.port);
       if (Number.isNaN(port) || port <= 0) {
         throw new Error("Port must be a positive number.");

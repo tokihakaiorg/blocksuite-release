@@ -52,8 +52,8 @@ async function main() {
     .option("--skip-install", "Skip yarn install inside AFFiNE", false)
     .option("--clean", "Clean the pack directory before packing", true)
     .option("--port <number>", "Verdaccio port to listen on", `${defaultPort}`)
-    .action(async (options) => {
-      const parsed = options as BuildExampleOptions;
+    .action(async (options: BuildExampleOptions) => {
+      const parsed = options;
       const port = Number(parsed.port);
       if (Number.isNaN(port) || port <= 0) {
         throw new Error("Port must be a positive number.");

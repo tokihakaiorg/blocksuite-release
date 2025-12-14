@@ -30,6 +30,10 @@ pnpm add @tokihakai/blocksuite-editor
    ```
 3. When running in GitHub Actions, add `--upload` to attach the tarballs as an artifact.
 
+### Export path patch
+
+Upstream `@blocksuite/*` packages were fine through `v0.19.5`, but newer releases ship `exports` entries that point directly at `./src/*.ts`, which breaks consumers once the tarballs are republished. The build script automatically patches each workspace before building so `publishConfig.exports` maps those entries to the compiled `./dist/*.js` and `./dist/*.d.ts` outputs. Without this adjustment, the rebuilt packages would not be usable after release.
+
 After a build, you can consume the tarballs with `pnpm.overrides` using `dist/blocksuite-package-overrides.json`.
 
 ### Test publishes locally with Verdaccio
@@ -90,5 +94,4 @@ Publishing runs with `npm publish --dry-run` by default. Provide the `--not-dry-
 
 ## References
 
-- Build steps used as a reference: <https://github.com/ryusuke410/tryout-build-blocksuite>
 - Upstream BlockSuite/AFFiNE repository: <https://github.com/toeverything/AFFiNE>
