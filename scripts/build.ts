@@ -67,8 +67,19 @@ function section(title: string) {
   log(separator, colors.bright);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface RewriteResult {
+  rewritten: unknown;
+  changed: boolean;
+}
+
 function toScopedName(blocksuiteName: string) {
-  if (!blocksuiteName.startsWith("@blocksuite/")) return blocksuiteName;
+  if (!blocksuiteName.startsWith("@blocksuite/")) {
+    return blocksuiteName;
+  }
   const suffix = blocksuiteName.split("/")[1];
   return `${tokihakaiScope}${suffix}`;
 }
@@ -118,21 +129,24 @@ async function getBlocksuiteWorkspaces(
   affineDir: string,
 ): Promise<WorkspaceInfo[]> {
   const workspaceList = await $({ cwd: affineDir })`
-    yarn workspaces list --json
-  `;
+        yarn workspaces list --json
+      `;
   return workspaceList.stdout
     .trim()
     .split("\n")
     .map((line: string) => JSON.parse(line))
+    .filter(isRecord)
+    .map((ws) => ({
+      name: ws["name"],
+      location: ws["location"],
+    }))
     .filter(
-      (ws: any) =>
-        ws.name?.startsWith("@blocksuite/") &&
-        ws.location?.startsWith("blocksuite/"),
-    )
-    .map((ws: any) => ({
-      name: ws.name as string,
-      location: ws.location as string,
-    }));
+      (ws): ws is WorkspaceInfo =>
+        typeof ws.name === "string" &&
+        typeof ws.location === "string" &&
+        ws.name.startsWith("@blocksuite/") &&
+        ws.location.startsWith("blocksuite/"),
+    );
 }
 
 async function ensureBlocksuiteLocation(affineDir: string) {
@@ -157,6 +171,104 @@ async function ensureBlocksuiteLocation(affineDir: string) {
   log(`Found BlockSuite at: ${blocksuiteDir}`, colors.green);
 }
 
+function convertSrcExport(target: string) {
+  if (!target.startsWith("./src/")) {
+    return undefined;
+  }
+
+  const distBase = target
+    .replace(/^\.\/src\//, "./dist/")
+    .replace(/\.tsx?$/, "");
+
+  return {
+    types: `${distBase}.d.ts`,
+    import: `${distBase}.js`,
+  } as const;
+}
+
+function rewriteExportsField(exportsField: unknown): RewriteResult {
+  if (typeof exportsField === "string") {
+    const converted = convertSrcExport(exportsField);
+    return {
+      rewritten: converted ?? exportsField,
+      changed: Boolean(converted),
+    };
+  }
+
+  if (!isRecord(exportsField)) {
+    return { rewritten: exportsField, changed: false };
+  }
+
+  let changed = false;
+
+  const rewritten = Object.fromEntries(
+    Object.entries(exportsField).map(([key, value]) => {
+      if (typeof value === "string") {
+        const converted = convertSrcExport(value);
+        if (converted) {
+          changed = true;
+          return [key, converted];
+        }
+
+        return [key, value];
+      }
+
+      if (isRecord(value)) {
+        const nested = rewriteExportsField(value);
+        changed ||= nested.changed;
+        return [key, nested.rewritten];
+      }
+
+      return [key, value];
+    }),
+  ) as Record<string, unknown>;
+
+  return { rewritten, changed };
+}
+
+async function patchBlocksuitePublishConfig(affineDir: string) {
+  section("Patching BlockSuite publish configuration");
+  const workspaces = await getBlocksuiteWorkspaces(affineDir);
+
+  if (!workspaces.length) {
+    log(
+      "No @blocksuite/* workspaces detected; skipping patch step.",
+      colors.yellow,
+    );
+    return;
+  }
+
+  for (const ws of workspaces) {
+    const packageJsonPath = resolve(affineDir, ws.location, "package.json");
+    const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
+
+    if (packageJson.publishConfig?.exports) {
+      log(
+        `publishConfig.exports already present for ${ws.name}; skipping.`,
+        colors.green,
+      );
+      continue;
+    }
+
+    const { rewritten, changed } = rewriteExportsField(packageJson.exports);
+    if (!changed) {
+      log(
+        `No src-based exports found for ${ws.name}; leaving package.json unchanged.`,
+        colors.yellow,
+      );
+      continue;
+    }
+
+    packageJson.publishConfig = {
+      ...(packageJson.publishConfig ?? {}),
+      exports: rewritten,
+    };
+
+    await writeFile(packageJsonPath, JSON.stringify(packageJson, null, 2));
+    log(`Added publishConfig.exports for ${ws.name}`, colors.green);
+  }
+}
+
 async function configureYarnVersion(affineDir: string) {
   section("Configuring Yarn version");
 
@@ -172,10 +284,19 @@ async function configureYarnVersion(affineDir: string) {
   }
 
   const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
-  const packageManager = packageJson.packageManager as string | undefined;
-  const yarnSpec = packageManager?.startsWith("yarn@")
-    ? packageManager
-    : undefined;
+  if (!isRecord(packageJson)) {
+    log(
+      "package.json in AFFiNE directory is not an object; using default Yarn.",
+      colors.yellow,
+    );
+    return;
+  }
+
+  const packageManager = packageJson["packageManager"];
+  const yarnSpec =
+    typeof packageManager === "string" && packageManager.startsWith("yarn@")
+      ? packageManager
+      : undefined;
 
   if (!yarnSpec) {
     log(
@@ -213,9 +334,14 @@ async function buildBlocksuite(dir: string) {
   `;
 }
 
-function remapDependencyMap(record: Record<string, string>) {
+function remapDependencyMap(record: Record<string, unknown>) {
   const result: Record<string, string> = {};
   for (const [name, version] of Object.entries(record)) {
+    if (typeof version !== "string") {
+      throw new Error(
+        `Expected dependency version for ${name} to be a string but received ${typeof version}.`,
+      );
+    }
     const mapped = name.startsWith("@blocksuite/") ? toScopedName(name) : name;
     result[mapped] = version;
   }
@@ -228,8 +354,13 @@ async function rewritePackageJson(
   scopedName: string,
 ) {
   const packageJsonPath = resolve(stagingDir, "package.json");
-  const pkg = JSON.parse(await readFile(packageJsonPath, "utf8"));
-  pkg.name = scopedName;
+  const parsedPackageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
+  if (!isRecord(parsedPackageJson)) {
+    throw new Error(`package.json at ${packageJsonPath} is not an object.`);
+  }
+
+  const pkg: Record<string, unknown> = parsedPackageJson;
+  pkg["name"] = scopedName;
 
   for (const field of [
     "dependencies",
@@ -237,18 +368,36 @@ async function rewritePackageJson(
     "peerDependencies",
     "optionalDependencies",
   ]) {
-    if (pkg[field]) {
-      pkg[field] = remapDependencyMap(pkg[field]);
+    if (pkg[field] === undefined) {
+      continue;
     }
+    if (!isRecord(pkg[field])) {
+      throw new Error(
+        `Expected ${field} in ${packageJsonPath} to be an object when present.`,
+      );
+    }
+    pkg[field] = remapDependencyMap(pkg[field]);
   }
 
-  pkg.publishConfig = {
-    ...(pkg.publishConfig ?? {}),
+  const publishConfig = pkg["publishConfig"];
+  if (publishConfig !== undefined && !isRecord(publishConfig)) {
+    throw new Error(
+      `Expected publishConfig in ${packageJsonPath} to be an object when present.`,
+    );
+  }
+
+  pkg["publishConfig"] = {
+    ...(publishConfig ?? {}),
     access: "public",
   };
 
-  pkg.keywords = Array.from(
-    new Set([...(pkg.keywords ?? []), "blocksuite", "tokihakai"]),
+  const keywords = Array.isArray(pkg["keywords"])
+    ? pkg["keywords"].filter(
+        (keyword): keyword is string => typeof keyword === "string",
+      )
+    : [];
+  pkg["keywords"] = Array.from(
+    new Set([...keywords, "blocksuite", "tokihakai"]),
   );
 
   await writeFile(packageJsonPath, JSON.stringify(pkg, null, 2));
@@ -256,7 +405,13 @@ async function rewritePackageJson(
     `Rewrote package.json for ${originalName} -> ${scopedName}`,
     colors.green,
   );
-  return pkg.version as string;
+  if (typeof pkg["version"] !== "string") {
+    throw new Error(
+      `package.json at ${packageJsonPath} is missing a string version.`,
+    );
+  }
+
+  return pkg["version"];
 }
 
 async function packBlocksuite(
@@ -359,16 +514,26 @@ async function ensureRelease(
   tag: string,
   version: string,
 ) {
+  function hasStatusProperty(error: unknown): error is { status: unknown } {
+    return typeof error === "object" && error !== null && "status" in error;
+  }
+
+  function isHttpErrorWithStatus(
+    error: unknown,
+    status: number,
+  ): error is { status: number } {
+    return (
+      hasStatusProperty(error) &&
+      typeof error.status === "number" &&
+      error.status === status
+    );
+  }
+
   try {
     const existing = await octokit.repos.getReleaseByTag({ owner, repo, tag });
     return existing.data;
   } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "status" in error &&
-      (error as { status?: number }).status === 404
-    ) {
+    if (isHttpErrorWithStatus(error, 404)) {
       log(`Release for tag ${tag} not found. Creating...`, colors.yellow);
       const created = await octokit.repos.createRelease({
         owner,
@@ -402,7 +567,9 @@ async function uploadReleaseAssets(
 
   for (const file of files) {
     const name = file.split(/[/\\]/).pop();
-    if (!name) continue;
+    if (!name) {
+      continue;
+    }
 
     const existingId = existingNames.get(name);
     if (existingId) {
@@ -414,16 +581,17 @@ async function uploadReleaseAssets(
       });
     }
 
-    const buffer = Buffer.from(await readFile(file));
-    log(`Uploading asset ${name} (${buffer.byteLength} bytes)...`, colors.blue);
+    const assetData = await readFile(file, "binary");
+    const contentLength = Buffer.byteLength(assetData, "binary");
+    log(`Uploading asset ${name} (${contentLength} bytes)...`, colors.blue);
     await octokit.repos.uploadReleaseAsset({
       owner,
       repo,
       release_id: releaseId,
       name,
-      data: buffer as unknown as string,
+      data: assetData,
       headers: {
-        "content-length": buffer.byteLength,
+        "content-length": contentLength,
         "content-type": "application/gzip",
       },
     });
@@ -517,6 +685,7 @@ async function buildAndMaybeUpload(options: BuildOptions) {
   await ensureAffineRepo(affineDir, options.ref);
   await assertCleanRepo(affineDir);
   await ensureBlocksuiteLocation(affineDir);
+  await patchBlocksuitePublishConfig(affineDir);
   await configureYarnVersion(affineDir);
   await installDependencies(affineDir, options.skipInstall);
   await buildBlocksuite(affineDir);
@@ -564,8 +733,8 @@ async function main() {
       "blocksuite-packages",
     )
     .option("--clean", "Clean the pack directory before packing", false)
-    .action(async (options) => {
-      await buildAndMaybeUpload(options as BuildOptions);
+    .action(async (options: BuildOptions) => {
+      await buildAndMaybeUpload(options);
     });
 
   program
@@ -622,8 +791,8 @@ async function main() {
       "Disable npm publish dry-run mode (default: dry-run)",
       false,
     )
-    .action(async (options) => {
-      const releaseOptions = options as ReleaseOptions;
+    .action(async (options: ReleaseOptions) => {
+      const releaseOptions = options;
       const tag = releaseOptions.tag ?? releaseOptions.version;
 
       const affineRef = releaseOptions.affineRef ?? releaseOptions.ref ?? tag;
