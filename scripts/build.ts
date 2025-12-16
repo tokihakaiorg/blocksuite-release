@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { DefaultArtifactClient } from "@actions/artifact";
-import { Command } from "commander";
 import { copy, mkdirp, pathExists, readdir, remove } from "fs-extra";
+import { glob } from "glob";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import process from "node:process";
@@ -10,7 +10,7 @@ import { $ } from "zx";
 
 $.verbose = true;
 
-interface BuildOptions {
+export interface BuildOptions {
   affineDir: string;
   ref: string;
   packDir: string;
@@ -18,9 +18,10 @@ interface BuildOptions {
   upload: boolean;
   artifactName: string;
   clean: boolean;
+  packages?: string[];
 }
 
-interface ReleaseOptions {
+export interface ReleaseOptions {
   version: string;
   affineRef?: string;
   ref?: string;
@@ -36,6 +37,7 @@ interface ReleaseOptions {
   npmToken?: string;
   npmRegistry: string;
   notDryRun: boolean;
+  packages?: string[];
 }
 
 interface WorkspaceInfo {
@@ -52,8 +54,8 @@ const colors = {
   red: "\x1b[31m",
 };
 
-const repoRoot = resolve(import.meta.dirname, "..");
-const defaultAffineDir = resolve(repoRoot, "vendor/AFFiNE");
+export const repoRoot = resolve(import.meta.dirname, "..");
+export const defaultAffineDir = resolve(repoRoot, "vendor/AFFiNE");
 const tokihakaiScope = "@tokihakai/blocksuite-";
 
 function log(message: string, color = colors.reset) {
@@ -82,6 +84,47 @@ function toScopedName(blocksuiteName: string) {
   }
   const suffix = blocksuiteName.split("/")[1];
   return `${tokihakaiScope}${suffix}`;
+}
+
+/**
+ * Rewrite @blocksuite/* imports in source files to @tokihakai/blocksuite-*
+ * Only rewrites imports for packages that are in the workspace (not external like @blocksuite/icons)
+ */
+async function rewriteImportsInFiles(
+  stagingDir: string,
+  workspacePackageNames: Set<string>,
+) {
+  // Find all .js, .mjs, .cjs, .ts, .mts, .cts, .d.ts files
+  const files = await glob("**/*.{js,mjs,cjs,ts,mts,cts,d.ts,json,md}", {
+    cwd: stagingDir,
+    absolute: true,
+    nodir: true,
+    ignore: ["**/node_modules/**"],
+  });
+
+  // Build a regex pattern that matches workspace package names
+  // This ensures we only replace @blocksuite/* packages that are actually in the workspace
+  const workspacePackageList = Array.from(workspacePackageNames);
+  if (workspacePackageList.length === 0) {
+    return;
+  }
+
+  // Create a regex that matches @blocksuite/packageName with word boundary or path continuation
+  // This handles: @blocksuite/affine, @blocksuite/affine/something, "@blocksuite/affine"
+  const escapedNames = workspacePackageList.map((name) =>
+    name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+  );
+  const pattern = new RegExp(`(${escapedNames.join("|")})`, "g");
+
+  for (const file of files) {
+    const content = await readFile(file, "utf8");
+    const rewritten = content.replace(pattern, (match) => toScopedName(match));
+
+    if (content !== rewritten) {
+      await writeFile(file, rewritten, "utf8");
+      log(`Rewrote imports in ${relative(stagingDir, file)}`, colors.green);
+    }
+  }
 }
 
 async function ensureAffineRepo(dir: string, ref: string) {
@@ -147,6 +190,88 @@ async function getBlocksuiteWorkspaces(
         ws.name.startsWith("@blocksuite/") &&
         ws.location.startsWith("blocksuite/"),
     );
+}
+
+async function getWorkspaceDependencies(
+  affineDir: string,
+  workspaces: WorkspaceInfo[],
+): Promise<Map<string, Set<string>>> {
+  const dependencies = new Map<string, Set<string>>();
+
+  for (const ws of workspaces) {
+    const packageJsonPath = resolve(affineDir, ws.location, "package.json");
+    const parsedPackageJson = JSON.parse(
+      await readFile(packageJsonPath, "utf8"),
+    );
+    if (!isRecord(parsedPackageJson)) {
+      continue;
+    }
+
+    const deps = new Set<string>();
+    for (const field of [
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ]) {
+      const depsField = parsedPackageJson[field];
+      if (!isRecord(depsField)) {
+        continue;
+      }
+      for (const depName of Object.keys(depsField)) {
+        if (depName.startsWith("@blocksuite/")) {
+          deps.add(depName);
+        }
+      }
+    }
+    dependencies.set(ws.name, deps);
+  }
+
+  return dependencies;
+}
+
+async function filterWorkspacesWithDependencies(
+  affineDir: string,
+  workspaces: WorkspaceInfo[],
+  packages?: string[],
+): Promise<WorkspaceInfo[]> {
+  if (!packages?.length) {
+    return workspaces;
+  }
+
+  // Normalize package names to handle both full names and short names
+  const normalizedPackages = packages.map((pkg) => {
+    if (pkg.startsWith("@blocksuite/")) {
+      return pkg;
+    }
+    return `@blocksuite/${pkg}`;
+  });
+
+  // Get dependency graph for all workspaces
+  const dependencyGraph = await getWorkspaceDependencies(affineDir, workspaces);
+
+  // Collect all packages including transitive dependencies
+  const allPackages = new Set<string>(normalizedPackages);
+  const toProcess = [...normalizedPackages];
+
+  while (toProcess.length > 0) {
+    const current = toProcess.pop();
+    if (!current) {
+      continue;
+    }
+    const deps = dependencyGraph.get(current);
+    if (!deps) {
+      continue;
+    }
+    for (const dep of deps) {
+      if (!allPackages.has(dep)) {
+        allPackages.add(dep);
+        toProcess.push(dep);
+      }
+    }
+  }
+
+  return workspaces.filter((ws) => allPackages.has(ws.name));
 }
 
 async function ensureBlocksuiteLocation(affineDir: string) {
@@ -320,21 +445,84 @@ async function installDependencies(dir: string, skipInstall: boolean) {
   await $({
     cwd: dir,
     env: {
-      ...process.env,
+      ...$.env,
       YARN_ENABLE_IMMUTABLE_INSTALLS: "1",
       YARN_IGNORE_PATH: "1",
     },
   })`yarn install --immutable --check-cache`;
 }
 
-async function buildBlocksuite(dir: string) {
+async function buildBlocksuite(dir: string, packages?: string[]) {
   section("Building @blocksuite/* packages");
-  await $({ cwd: dir, env: { ...process.env, YARN_IGNORE_PATH: "1" } })`
-    yarn exec yarn workspaces foreach --all --topological-dev --include @blocksuite/* run build
-  `;
+
+  const normalizedPackages =
+    packages && packages.length > 0
+      ? packages.map((p) =>
+          p.startsWith("@blocksuite/") ? p : `@blocksuite/${p}`,
+        )
+      : [];
+
+  const includePattern =
+    normalizedPackages.length > 0 ? normalizedPackages : ["@blocksuite/*"];
+
+  console.log(
+    normalizedPackages.length > 0
+      ? `Building ${normalizedPackages.length} package(s): ${normalizedPackages.join(", ")}`
+      : "Building all @blocksuite/* packages",
+  );
+
+  const includeArgs = includePattern.flatMap((p) => ["--include", p]);
+
+  await $({
+    cwd: dir,
+    env: { ...$.env, YARN_IGNORE_PATH: "1" },
+  })`yarn exec yarn workspaces foreach --all --topological-dev ${includeArgs} run build`;
 }
 
-function remapDependencyMap(record: Record<string, unknown>) {
+function resolveWorkspaceProtocol(
+  version: string,
+  packageName: string,
+  workspaceVersions: Map<string, string>,
+): string {
+  if (!version.startsWith("workspace:")) {
+    return version;
+  }
+
+  const protocol = version.slice("workspace:".length); // e.g., "*", "^", "~", "^1.0.0"
+  const actualVersion = workspaceVersions.get(packageName);
+
+  if (!actualVersion) {
+    // If we can't find the version, keep the protocol as-is (this will cause an error downstream)
+    log(
+      `Warning: Could not resolve workspace version for ${packageName}`,
+      colors.yellow,
+    );
+    return version;
+  }
+
+  // Handle different workspace protocol cases
+  if (protocol === "*" || protocol === "") {
+    return actualVersion;
+  }
+  if (protocol === "^") {
+    return `^${actualVersion}`;
+  }
+  if (protocol === "~") {
+    return `~${actualVersion}`;
+  }
+  // If it's a specific version like "workspace:^1.0.0", use the prefix with actual version
+  const match = /^([~^]?)/.exec(protocol);
+  if (match?.[1]) {
+    return `${match[1]}${actualVersion}`;
+  }
+
+  return actualVersion;
+}
+
+function remapDependencyMap(
+  record: Record<string, unknown>,
+  workspaceVersions: Map<string, string>,
+) {
   const result: Record<string, string> = {};
   for (const [name, version] of Object.entries(record)) {
     if (typeof version !== "string") {
@@ -342,8 +530,19 @@ function remapDependencyMap(record: Record<string, unknown>) {
         `Expected dependency version for ${name} to be a string but received ${typeof version}.`,
       );
     }
-    const mapped = name.startsWith("@blocksuite/") ? toScopedName(name) : name;
-    result[mapped] = version;
+    // Only remap @blocksuite/* packages that are in the workspace
+    // External packages like @blocksuite/icons should keep their original name
+    const isWorkspacePackage = workspaceVersions.has(name);
+    const mapped =
+      isWorkspacePackage && name.startsWith("@blocksuite/")
+        ? toScopedName(name)
+        : name;
+    const resolvedVersion = resolveWorkspaceProtocol(
+      version,
+      mapped,
+      workspaceVersions,
+    );
+    result[mapped] = resolvedVersion;
   }
   return result;
 }
@@ -352,6 +551,7 @@ async function rewritePackageJson(
   stagingDir: string,
   originalName: string,
   scopedName: string,
+  workspaceVersions: Map<string, string>,
 ) {
   const packageJsonPath = resolve(stagingDir, "package.json");
   const parsedPackageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
@@ -376,7 +576,7 @@ async function rewritePackageJson(
         `Expected ${field} in ${packageJsonPath} to be an object when present.`,
       );
     }
-    pkg[field] = remapDependencyMap(pkg[field]);
+    pkg[field] = remapDependencyMap(pkg[field], workspaceVersions);
   }
 
   const publishConfig = pkg["publishConfig"];
@@ -414,10 +614,37 @@ async function rewritePackageJson(
   return pkg["version"];
 }
 
+async function collectWorkspaceVersions(
+  affineDir: string,
+  workspaces: WorkspaceInfo[],
+): Promise<Map<string, string>> {
+  const versions = new Map<string, string>();
+
+  for (const ws of workspaces) {
+    const packageJsonPath = resolve(affineDir, ws.location, "package.json");
+    const parsedPackageJson = JSON.parse(
+      await readFile(packageJsonPath, "utf8"),
+    );
+    if (!isRecord(parsedPackageJson)) {
+      continue;
+    }
+    const version = parsedPackageJson["version"];
+    if (typeof version !== "string") {
+      continue;
+    }
+    // Store with both original name and scoped name for lookup
+    versions.set(ws.name, version);
+    versions.set(toScopedName(ws.name), version);
+  }
+
+  return versions;
+}
+
 async function packBlocksuite(
   affineDir: string,
   packDir: string,
   clean: boolean,
+  packages?: string[],
 ) {
   section(`Packing BlockSuite packages into ${packDir}`);
   const absolutePackDir = resolve(repoRoot, packDir);
@@ -435,7 +662,37 @@ async function packBlocksuite(
   await mkdirp(absolutePackDir);
   await mkdirp(stagingRoot);
 
-  const workspaces = await getBlocksuiteWorkspaces(affineDir);
+  const allWorkspaces = await getBlocksuiteWorkspaces(affineDir);
+  const workspaces = await filterWorkspacesWithDependencies(
+    affineDir,
+    allWorkspaces,
+    packages,
+  );
+
+  if (!workspaces.length) {
+    if (packages?.length) {
+      throw new Error(`No matching packages found for: ${packages.join(", ")}`);
+    }
+    throw new Error("No BlockSuite packages found");
+  }
+
+  if (packages?.length) {
+    log(
+      `Building ${workspaces.length} of ${allWorkspaces.length} packages: ${workspaces.map((ws) => ws.name).join(", ")}`,
+      colors.yellow,
+    );
+  }
+
+  // Collect versions from ALL workspace packages (not just filtered ones)
+  // This is needed to resolve workspace:* dependencies between packages
+  const workspaceVersions = await collectWorkspaceVersions(
+    affineDir,
+    allWorkspaces,
+  );
+
+  // Create a set of workspace package names for import rewriting
+  const workspacePackageNames = new Set(allWorkspaces.map((ws) => ws.name));
+
   const files: string[] = [];
 
   for (const ws of workspaces) {
@@ -452,8 +709,16 @@ async function packBlocksuite(
       filter: (src) => !src.includes(`${resolve(originalDir, "node_modules")}`),
     });
 
-    const version = await rewritePackageJson(stagingDir, ws.name, scopedName);
-    const packResult = await $({ cwd: stagingDir, env: { ...process.env } })`
+    // Rewrite @blocksuite/* imports in source files
+    await rewriteImportsInFiles(stagingDir, workspacePackageNames);
+
+    const version = await rewritePackageJson(
+      stagingDir,
+      ws.name,
+      scopedName,
+      workspaceVersions,
+    );
+    const packResult = await $({ cwd: stagingDir, env: { ...$.env } })`
       npm pack --pack-destination ${absolutePackDir}
     `;
 
@@ -507,7 +772,7 @@ async function uploadArtifact(
   );
 }
 
-async function ensureRelease(
+export async function ensureRelease(
   octokit: Octokit,
   owner: string,
   repo: string,
@@ -549,7 +814,7 @@ async function ensureRelease(
   }
 }
 
-async function uploadReleaseAssets(
+export async function uploadReleaseAssets(
   octokit: Octokit,
   owner: string,
   repo: string,
@@ -624,7 +889,7 @@ async function generateOverrides(affineDir: string, packDir: string) {
   log(`Saved overrides to ${overridesPath}`, colors.green);
 }
 
-async function publishToNpm(
+export async function publishToNpm(
   files: string[],
   npmTag: string,
   npmRegistry: string,
@@ -671,7 +936,7 @@ async function publishToNpm(
 
       await $({
         cwd: repoRoot,
-        env: { ...process.env, npm_config_userconfig: npmrcPath },
+        env: { ...$.env, npm_config_userconfig: npmrcPath },
       })`npm ${publishArgs}`;
     }
   } finally {
@@ -679,7 +944,7 @@ async function publishToNpm(
   }
 }
 
-async function buildAndMaybeUpload(options: BuildOptions) {
+export async function buildAndMaybeUpload(options: BuildOptions) {
   const affineDir = resolve(repoRoot, options.affineDir);
 
   await ensureAffineRepo(affineDir, options.ref);
@@ -688,11 +953,12 @@ async function buildAndMaybeUpload(options: BuildOptions) {
   await patchBlocksuitePublishConfig(affineDir);
   await configureYarnVersion(affineDir);
   await installDependencies(affineDir, options.skipInstall);
-  await buildBlocksuite(affineDir);
+  await buildBlocksuite(affineDir, options.packages);
   const result = await packBlocksuite(
     affineDir,
     options.packDir,
     options.clean,
+    options.packages,
   );
 
   await generateOverrides(affineDir, result.absolutePackDir);
@@ -707,160 +973,3 @@ async function buildAndMaybeUpload(options: BuildOptions) {
 
   return result;
 }
-
-async function main() {
-  const program = new Command()
-    .name("build-blocksuite")
-    .description(
-      "Clone AFFiNE, build BlockSuite workspaces, and pack them into .tgz files",
-    )
-    .option(
-      "--affine-dir <path>",
-      "Destination for the AFFiNE clone",
-      defaultAffineDir,
-    )
-    .option("--ref <git-ref>", "Git reference to check out", "main")
-    .option(
-      "--pack-dir <path>",
-      "Output directory for package tarballs",
-      "dist/blocksuite",
-    )
-    .option("--skip-install", "Skip yarn install inside AFFiNE", false)
-    .option("--upload", "Upload tarballs as a GitHub Actions artifact", false)
-    .option(
-      "--artifact-name <name>",
-      "Artifact name used during upload",
-      "blocksuite-packages",
-    )
-    .option("--clean", "Clean the pack directory before packing", false)
-    .action(async (options: BuildOptions) => {
-      await buildAndMaybeUpload(options);
-    });
-
-  program
-    .command("release")
-    .description(
-      "Build BlockSuite packages for a specific version and upload artifacts to a GitHub release",
-    )
-    .requiredOption("--version <semver>", "BlockSuite version to package")
-    .option(
-      "--ref <git-ref>",
-      "AFFiNE git reference to check out (defaults to the tag named <version>)",
-    )
-    .option(
-      "--affine-dir <path>",
-      "Destination for the AFFiNE clone",
-      defaultAffineDir,
-    )
-    .option(
-      "--pack-dir <path>",
-      "Output directory for package tarballs",
-      "dist/blocksuite",
-    )
-    .option("--skip-install", "Skip yarn install inside AFFiNE", false)
-    .option("--clean", "Clean the pack directory before packing", true)
-    .option(
-      "--repository <owner/repo>",
-      "Target repository for the release (defaults to GITHUB_REPOSITORY)",
-    )
-    .option(
-      "--token <github-token>",
-      "GitHub token to create releases and upload assets (defaults to GITHUB_TOKEN)",
-    )
-    .option(
-      "--tag <tag>",
-      "Tag name used for the release (defaults to <version>)",
-    )
-    .option(
-      "--publish-npm",
-      "Publish the tarballs to npm after building",
-      false,
-    )
-    .option("--npm-tag <tag>", "npm dist-tag to use during publish", "latest")
-    .option(
-      "--npm-token <token>",
-      "npm auth token (defaults to NPM_TOKEN environment variable)",
-    )
-    .option(
-      "--npm-registry <url>",
-      "npm registry URL used for publishing (e.g., https://registry.npmjs.org/)",
-      "https://registry.npmjs.org/",
-    )
-    .option(
-      "--not-dry-run",
-      "Disable npm publish dry-run mode (default: dry-run)",
-      false,
-    )
-    .action(async (options: ReleaseOptions) => {
-      const releaseOptions = options;
-      const tag = releaseOptions.tag ?? releaseOptions.version;
-
-      const affineRef = releaseOptions.affineRef ?? releaseOptions.ref ?? tag;
-      const repository =
-        releaseOptions.repository ?? process.env["GITHUB_REPOSITORY"];
-      const token = releaseOptions.token ?? process.env["GITHUB_TOKEN"];
-
-      if (!affineRef) {
-        throw new Error(
-          "AFFiNE git ref must be provided via --ref, --affine-ref, or default from --version/--tag.",
-        );
-      }
-
-      if (!repository || !repository.includes("/")) {
-        throw new Error(
-          "Repository must be provided as owner/repo via --repository or GITHUB_REPOSITORY.",
-        );
-      }
-
-      if (!token) {
-        throw new Error(
-          "GITHUB_TOKEN (or --token) is required to create releases and upload assets.",
-        );
-      }
-
-      const [owner, repo] = repository.split("/");
-      if (!owner || !repo) {
-        throw new Error(
-          "Repository must be provided as owner/repo via --repository or GITHUB_REPOSITORY.",
-        );
-      }
-      const octokit = new Octokit({ auth: token });
-
-      const { files } = await buildAndMaybeUpload({
-        affineDir: releaseOptions.affineDir,
-        ref: affineRef,
-        packDir: releaseOptions.packDir,
-        skipInstall: releaseOptions.skipInstall,
-        upload: false,
-        artifactName: "",
-        clean: releaseOptions.clean,
-      });
-
-      const release = await ensureRelease(
-        octokit,
-        owner,
-        repo,
-        tag,
-        releaseOptions.version,
-      );
-      await uploadReleaseAssets(octokit, owner, repo, release.id, files);
-
-      if (releaseOptions.publishNpm) {
-        const isDryRun = !releaseOptions.notDryRun;
-        await publishToNpm(
-          files,
-          releaseOptions.npmTag,
-          releaseOptions.npmRegistry,
-          releaseOptions.npmToken,
-          isDryRun,
-        );
-      }
-    });
-
-  await program.parseAsync(process.argv);
-}
-
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});

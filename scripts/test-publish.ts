@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-import { Command } from "commander";
-import { mkdirp, pathExists, readdir, remove } from "fs-extra";
+import { mkdirp, remove } from "fs-extra";
 import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
 import { $ } from "zx";
+import { buildAndMaybeUpload } from "./build.js";
 
 $.verbose = true;
 
@@ -19,6 +19,7 @@ export interface PublishTestOptions {
   clean: boolean;
   port: number;
   npmTag: string;
+  packages?: string[];
 }
 
 const colors = {
@@ -90,20 +91,29 @@ export async function startVerdaccio(port: number) {
   const configPath = resolve(verdaccioDir, "config.yaml");
 
   const config = `storage: ${storageDir}
-uplinks: {}
+uplinks:
+  npmjs:
+    url: https://registry.npmjs.org/
+    cache: true
 auth:
   htpasswd:
     file: ${htpasswdPath}
     max_users: 1000
 packages:
+  '@tokihakai/*':
+    access: $all
+    publish: $all
+    unpublish: $all
   '@*/*':
     access: $all
     publish: $all
     unpublish: $all
+    proxy: npmjs
   '**':
     access: $all
     publish: $all
     unpublish: $all
+    proxy: npmjs
 logs:
   - { type: stdout, format: pretty, level: info }
 `;
@@ -135,48 +145,111 @@ logs:
       verdaccioProcess.once("exit", () => resolveWait(undefined));
       setTimeout(() => resolveWait(undefined), 5_000);
     });
+    // Give the OS time to fully release the port
+    await new Promise((resolveWait) => setTimeout(resolveWait, 1_000));
   }
 
   return { registryUrl, npmrcPath: resolve(verdaccioDir, "npmrc"), stop };
 }
 
 export async function ensureNpmAuth(registryUrl: string, npmrcPath: string) {
-  log("Creating test npm user for Verdaccio...", colors.bright);
+  log("Setting up npm authentication for Verdaccio...", colors.bright);
 
-  const credentials = `blocksuite-tester\nblocksuite-tester\nblocksuite@example.com\n`;
-  await $({
-    cwd: repoRoot,
-    env: { ...process.env, npm_config_userconfig: npmrcPath },
-  })`printf ${credentials} | npm adduser --registry ${registryUrl}`;
+  // Generate a simple token for Verdaccio
+  const token = "verdaccio-test-token-" + Date.now();
 
-  const npmrc = await readFile(npmrcPath, "utf8");
-  const tokenMatch = npmrc.match(/_authToken="?([^\n"\s]+)"?/);
-  if (!tokenMatch) {
-    throw new Error(
-      "Failed to extract npm auth token from the Verdaccio npmrc.",
+  // Write the npmrc file with authentication
+  const npmrcContent = `registry=${registryUrl}
+//${registryUrl.replace(/^https?:\/\//, "")}/:_authToken="${token}"
+`;
+
+  await writeFile(npmrcPath, npmrcContent);
+
+  // Add user via Verdaccio API
+  const username = "blocksuite-tester";
+  const password = "blocksuite-tester";
+
+  try {
+    const response = await fetch(
+      `${registryUrl}/-/user/org.couchdb.user:${username}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          _id: `org.couchdb.user:${username}`,
+          name: username,
+          password: password,
+          email: "blocksuite@example.com",
+          type: "user",
+          roles: [],
+          date: new Date().toISOString(),
+        }),
+      },
     );
-  }
 
-  const token = tokenMatch[1];
-  log("Captured npm auth token for test publish.", colors.green);
-  return token;
+    if (!response.ok) {
+      throw new Error(
+        `Failed to create user: ${response.status} ${response.statusText}`,
+      );
+    }
+
+    const resultJson: unknown = await response.json();
+    // Extract token safely using type narrowing
+    let actualToken = token;
+    if (
+      typeof resultJson === "object" &&
+      resultJson !== null &&
+      "token" in resultJson &&
+      typeof resultJson.token === "string"
+    ) {
+      actualToken = resultJson.token;
+    }
+
+    // Update npmrc with the actual token
+    const finalNpmrc = `registry=${registryUrl}
+//${registryUrl.replace(/^https?:\/\//, "")}/:_authToken="${actualToken}"
+`;
+    await writeFile(npmrcPath, finalNpmrc);
+
+    log("npm authentication configured for Verdaccio.", colors.green);
+    return actualToken;
+  } catch (error) {
+    log(`Failed to register user via API: ${error}`, colors.yellow);
+    log("Falling back to token-only authentication...", colors.yellow);
+    return token;
+  }
 }
 
-async function collectTarballs(packDir: string) {
-  if (!(await pathExists(packDir))) {
-    throw new Error(`Pack directory not found at ${packDir}`);
+async function isPrivatePackage(tarballPath: string): Promise<boolean> {
+  const tempDir = resolve(tmpdir(), `tarball-check-${Date.now()}`);
+  try {
+    await mkdirp(tempDir);
+    // Extract only package.json from the tarball
+    await $({
+      cwd: tempDir,
+    })`tar -xzf ${tarballPath} package/package.json`;
+
+    const packageJsonPath = resolve(tempDir, "package", "package.json");
+    const packageJsonContent = await readFile(packageJsonPath, "utf-8");
+    const pkg: unknown = JSON.parse(packageJsonContent);
+    // Type guard to safely check if private field exists and is true
+    if (
+      typeof pkg === "object" &&
+      pkg !== null &&
+      "private" in pkg &&
+      pkg.private === true
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    // If extraction fails or package.json doesn't exist, assume not private
+    return false;
+  } finally {
+    await remove(tempDir);
   }
-
-  const entries = await readdir(packDir);
-  const files = entries
-    .filter((entry) => entry.endsWith(".tgz"))
-    .map((entry) => resolve(packDir, entry));
-
-  if (!files.length) {
-    throw new Error(`No .tgz files found under ${packDir}. Run a build first.`);
-  }
-
-  return files;
 }
 
 function parseTarball(filePath: string) {
@@ -186,8 +259,8 @@ function parseTarball(filePath: string) {
   }
 
   const base = filename.replace(/\.tgz$/, "");
-  const match = base.match(/^(tokihakai-blocksuite-.+)-(\d.*)$/);
-  if (!match || !match[1] || !match[2]) {
+  const match = /^(tokihakai-blocksuite-.+)-(\d.*)$/.exec(base);
+  if (!match?.[1] || !match?.[2]) {
     throw new Error(`Unexpected tarball name format: ${filename}`);
   }
 
@@ -237,95 +310,32 @@ export async function verifyPublishes(
 
 export async function buildTarballs(options: PublishTestOptions) {
   log("Building BlockSuite tarballs for test publish...", colors.bright);
-  const buildArgs = [
-    "run",
-    "build-blocksuite",
-    "--",
-    "--affine-dir",
-    options.affineDir,
-    "--ref",
-    options.ref,
-    "--pack-dir",
-    options.packDir,
-  ];
 
-  if (options.skipInstall) {
-    buildArgs.push("--skip-install");
-  }
-  if (options.clean) {
-    buildArgs.push("--clean");
-  }
-
-  await $({ cwd: repoRoot })`pnpm ${buildArgs}`;
-  const packDir = resolve(repoRoot, options.packDir);
-  return collectTarballs(packDir);
-}
-
-async function main() {
-  const program = new Command()
-    .name("test-publish")
-    .description(
-      "Start Verdaccio, publish packed tarballs, verify, and shut down.",
-    )
-    .option("--affine-dir <path>", "AFFiNE clone directory", defaultAffineDir)
-    .option(
-      "--ref <git-ref>",
-      "AFFiNE git reference to build",
-      defaultBlocksuiteRef,
-    )
-    .option(
-      "--pack-dir <path>",
-      "Directory containing packed tarballs",
-      defaultPackDir,
-    )
-    .option("--skip-install", "Skip yarn install inside AFFiNE", false)
-    .option("--clean", "Clean the pack directory before packing", true)
-    .option("--port <number>", "Verdaccio port to listen on", `${defaultPort}`)
-    .option("--npm-tag <tag>", "npm dist-tag used for the test publish", "test")
-    .action(async (options: PublishTestOptions) => {
-      const parsedOptions = options;
-      const port = Number(parsedOptions.port);
-      if (Number.isNaN(port) || port <= 0) {
-        throw new Error("Port must be a positive number.");
-      }
-
-      const { registryUrl, npmrcPath, stop } = await startVerdaccio(port);
-
-      try {
-        const token = await ensureNpmAuth(registryUrl, npmrcPath);
-        process.env["NPM_TOKEN"] = token;
-
-        const files = await buildTarballs({
-          affineDir: parsedOptions.affineDir,
-          ref: parsedOptions.ref,
-          packDir: parsedOptions.packDir,
-          skipInstall: parsedOptions.skipInstall,
-          clean: parsedOptions.clean,
-          port,
-          npmTag: parsedOptions.npmTag,
-        });
-
-        await publishTarballs(
-          files,
-          parsedOptions.npmTag,
-          registryUrl,
-          npmrcPath,
-        );
-        await verifyPublishes(files, registryUrl, npmrcPath);
-      } finally {
-        await stop();
-      }
-    });
-
-  await program.parseAsync(process.argv);
-}
-
-const invokedDirectly =
-  fileURLToPath(import.meta.url) === (process.argv[1] ?? "");
-
-if (invokedDirectly) {
-  main().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
+  const result = await buildAndMaybeUpload({
+    affineDir: options.affineDir,
+    ref: options.ref,
+    packDir: options.packDir,
+    skipInstall: options.skipInstall,
+    upload: false,
+    artifactName: "",
+    clean: options.clean,
+    ...(options.packages && { packages: options.packages }),
   });
+
+  // Filter out private packages
+  const files: string[] = [];
+  for (const file of result.files) {
+    const isPrivate = await isPrivatePackage(file);
+    if (isPrivate) {
+      log(`Skipping private package: ${file}`, colors.yellow);
+    } else {
+      files.push(file);
+    }
+  }
+
+  if (!files.length) {
+    throw new Error(`All packages are marked as private, nothing to publish.`);
+  }
+
+  return files;
 }

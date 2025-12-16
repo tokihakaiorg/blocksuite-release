@@ -10,12 +10,13 @@ import unusedImports from "eslint-plugin-unused-imports";
 import globals from "globals";
 
 const tsconfigRootDir = fileURLToPath(new URL("./", import.meta.url));
-const recommendedTypeScriptRules = tseslint.configs["recommended"]?.rules ?? {};
 
 /** @type {import("eslint").Linter.FlatConfig[]} */
 const config = [
   {
-    ignores: ["**/dist/**", "**/node_modules/**", "example/**"],
+    ignores: ["**/dist/**", "**/node_modules/**", "example/**", "vendor/**"],
+  },
+  {
     languageOptions: {
       globals: {
         ...globals.node,
@@ -23,8 +24,10 @@ const config = [
     },
   },
   js.configs.recommended,
+  // @ts-expect-error - external library type incompatibility
+  ...tseslint.configs["flat/stylistic-type-checked"],
   {
-    files: ["**/*.ts"],
+    files: ["**/*.ts", "**/*.js", "**/*.mjs"],
     languageOptions: {
       ecmaVersion: "latest",
       parser: tsParser,
@@ -38,11 +41,9 @@ const config = [
       },
     },
     plugins: {
-      "@typescript-eslint": tseslint,
       "unused-imports": unusedImports,
     },
     rules: {
-      ...recommendedTypeScriptRules,
       curly: ["error", "all"],
       "no-undef": "off",
       "unused-imports/no-unused-imports": "error",

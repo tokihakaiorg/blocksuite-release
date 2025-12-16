@@ -5,15 +5,15 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build-blocksuite": "vite-node scripts/build.ts",
-    "release-blocksuite": "vite-node scripts/build.ts release",
+    "build-blocksuite": "vite-node scripts/commands/build.ts",
+    "release-blocksuite": "vite-node scripts/commands/build.ts release",
     "format": "prettier --write .",
     "lint": "eslint . --ext .ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "check": "(pnpm install --frozen-lockfile || pnpm install) && pnpm run format && pnpm run lint && pnpm run typecheck && pnpm run test",
-    "test-publish": "vite-node scripts/test-publish.ts",
-    "build-example": "vite-node scripts/build-example.ts"
+    "check-all": "pnpm run check && pnpm run test-publish -- --port 32842",
+    "test-publish": "vite-node scripts/commands/test-publish.ts"
   },
   "engines": {
     "node": ">=18"
@@ -24,6 +24,7 @@
     "@octokit/rest": "^21.0.2",
     "commander": "^12.1.0",
     "fs-extra": "^11.2.0",
+    "glob": "^13.0.0",
     "zx": "^8.1.5"
   },
   "devDependencies": {
@@ -37,8 +38,8 @@
     "globals": "^15.12.0",
     "prettier": "^3.3.3",
     "typescript": "^5.6.2",
+    "verdaccio": "^6.2.4",
     "vite-node": "^2.1.4",
-    "vitest": "^2.1.4",
-    "verdaccio": "^6.2.4"
+    "vitest": "^2.1.4"
   }
 }
